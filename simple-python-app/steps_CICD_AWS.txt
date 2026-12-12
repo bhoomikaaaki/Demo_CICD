@@ -1,0 +1,111 @@
+CICD in AWS without codedeploy
+===============================
+
+--here we have user code build to create, build the image and deploy the image to ec2. Codepipeline to trigger the build.
+-- we can code deploy service to deploy the image to ec2. but we have not used in this demo due to cost issues it is not allowing for Free tier.
+
+Step 1: Create parameter-store
+	Login AWS Console
+	Systems Manager -> Parameter-Store -> Create Parameter with type as string for below parameters.
+	/myapp/docker-credentials/username
+	/myapp/docker-credentials/password
+	/myapp/docker-registry/url ---value is docker.io
+	
+Step 2: Create codeBuild	
+	CodeBuild -> Create Code Build Project -> Enter Name & Descrption-> Select Source provider as github ->Paste Repo from your account -> Paste the repo url -> Verify the credentials(oAuth) -> Connect to github .
+	Environment -> Ec2 -> on-demand -> Managed Image -> Container -> select os as ubuntu-> Runtime as standarad -> Images as latest Image -> Select Advanced features -> Enable Previleged (Enable this flag if you want to build Docker images or want your builds to get elevated privileges.).
+	Build Spec -> Insert Build commands -> 
+	https://github.com/bhoomikaaaki/Demo_CICD/tree/main/simple-python-app
+	buildspec.yml
+	version: 0.2
+
+env:
+  variables: {}
+  parameter-store:
+    DOCKER_REGISTRY_USERNAME: /myapp/docker-credentials/username
+    DOCKER_REGISTRY_PASSWORD: /myapp/docker-credentials/password
+    DOCKER_REGISTRY_URL: /myapp/docker-registry/url
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.11
+  pre_build:
+    commands:
+      - echo "Installing dependencies..."
+      - pip install -r simple-python-app/requirements.txt
+  build:
+    commands:
+      - echo "Running tests..."
+      - cd simple-python-app/
+      - echo "Building Docker image..."
+      - echo "$DOCKER_REGISTRY_PASSWORD" | docker login -u "$DOCKER_REGISTRY_USERNAME" --password-stdin "$DOCKER_REGISTRY_URL"
+      - docker build -t "$DOCKER_REGISTRY_URL/$DOCKER_REGISTRY_USERNAME/simple-python-flask-app_v2:latest" .
+      - docker push "$DOCKER_REGISTRY_URL/$DOCKER_REGISTRY_USERNAME/simple-python-flask-app_v2:latest"
+  post_build:
+    commands:
+      - echo "Build completed successfully!"
+      - aws ssm send-command --instance-ids "i-0b7237210b6fc4791" --document-name "AWS-RunShellScript" --parameters 'commands=["sudo docker pull bhoomika9346/simple-python-flask-app_v2:latest","sudo docker rm -f flask-app || true","sudo docker run -d --name flask-app --restart unless-stopped -p 80:5000 bhoomika9346/simple-python-flask-app_v2:latest"]'
+artifacts:
+  base-directory: simple-python-app
+  files:
+    - '**/*'
+  
+  
+--this code will create the image and push image to docker hub and deploy into Ec2 instance.
+	Keep default and create the project.
+	Go to service role of CodeBuild project -> Attach AmazonSSMFullAccess policy (to access the parameter-store from systems manager).
+	
+Step 3: Create codePipeline
+	AWS Console -> Code Pipeline -> Create pipeline -> Select category as Build custom pipeline -> Next
+	Enter Name -> Execution mode as Queued -> New Service Role -> Next
+	Select source provider as Github -> Connect to github -> Select repo -> select branch -> Next
+	Select Build provider as Other build providers -> Select AWS codeBuild -> Select codeBuild project name -> Build type as single -> Next
+	Skip Test and Deploy stage. Click on create pipeline.
+	
+****Make any change in github repo. Code pipeline will automatically trigger.
+
+Step 4: To deploy on Ec2 Instance.
+	AWS -> Create an Ec2 Instance with public address enabled. 
+	Go to created instance -> Actions -> Modify IAM role -> Create new IAM role -> attach this policy -AmazonSSMManagedInstanceCore.
+	Go to security and edit inbound rules. Add custom tcp 80 port.
+	Login Ec2 Instance->
+		sudo apt update
+		sudo apt upgrade -y
+		sudo apt install docker.io -y
+		sudo systemctl start docker
+		sudo systemctl enable docker
+		sudo usermod -aG docker ubuntu
+		
+		Enable Default Host Management Configuration (DHMC)
+		1. Open AWS Console → Systems Manager.
+		2. Confirm region is US East (N. Virginia) – us-east-1.
+		3. Open Fleet Manager.
+		4. Find Account management in the navigation pane.
+		5. Select Configure Default Host Management Configuration.
+		6. Enable Default Host Management Configuration.
+		7. Assign this role AWSSystemsManagerDefaultEC2InstanceManagementRole
+	
+	Install ssm agent on Ec2 instance
+	sudo snap install amazon-ssm-agent --classic
+	sudo snap start amazon-ssm-agent
+	sudo snap services amazon-ssm-agent
+	sudo systemctl status snap.amazon-ssm-agent.amazon-ssm-agent.service -- status should be running
+	sudo snap list amazon-ssm-agent
+	
+	Ec2 instance should show under
+	AWS Systems Manager → Fleet Manager → Managed nodes
+	
+	If it is not showing -> Run and check the logs
+	sudo snap services amazon-ssm-agent
+	sudo tail -50 /var/log/amazon/ssm/amazon-ssm-agent.log
+	
+****Make any change in github repo. Code pipeline will automatically trigger.
+And it will create an image , store into docker hub, and deploy to ec2 instance.
+Check with below commands
+sudo docker images
+sudo docker ps
+***you can access app using http://<ec2_public_ip>
+	
+	
+
